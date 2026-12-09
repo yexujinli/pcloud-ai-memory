@@ -1,0 +1,22 @@
+{
+  "hooks": {
+    "session_start": [
+      {
+        "matcher": "*",
+        "handler": {
+          "type": "command",
+          "command": "<REPO_ROOT>\\.venv\\Scripts\\python.exe <REPO_ROOT>\\tools\\cloud_memory\\agent_hook.py --host codex --event session_start"
+        }
+      }
+    ],
+    "user_prompt_submit": [
+      {
+        "matcher": "*",
+        "handler": {
+          "type": "command",
+          "command": "<REPO_ROOT>\\.venv\\Scripts\\python.exe <REPO_ROOT>\\tools\\cloud_memory\\agent_hook.py --host codex --event user_prompt_submit"
+        }
+      }
+    ]
+  }
+}

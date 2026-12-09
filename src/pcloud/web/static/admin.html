@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pcloud · 安全与管理</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <strong>pcloud 安全 / 管理</strong>
+    <span id="who" class="muted"></span>
+    <nav><a href="/files">返回文件</a></nav>
+  </header>
+  <main class="wrap narrow">
+    <div id="notice" class="notice"></div>
+    <section id="reauth-panel" class="panel" hidden>
+      <h2>管理再认证</h2>
+      <p class="muted">敏感操作需要当前密码；授权 5 分钟后失效。</p>
+      <form id="reauth-form">
+        <label for="reauth-password">当前密码</label>
+        <input id="reauth-password" type="password" autocomplete="current-password" required>
+        <button type="submit">再认证</button>
+      </form>
+    </section>
+    <section id="admin-panel" class="panel" hidden>
+      <h2>受控状态</h2>
+      <dl id="admin-status" class="kv"></dl>
+      <h3>活动会话</h3>
+      <ul id="sessions" class="sessions"></ul>
+      <div class="actions">
+        <button id="logout-all" class="danger" type="button">退出全部会话</button>
+        <button id="end-reauth" type="button">结束管理授权</button>
+      </div>
+      <h3>修改密码</h3>
+      <p class="muted">修改后所有会话立即失效，需要重新登录；不会重加密文件。</p>
+      <form id="password-form" autocomplete="off">
+        <label for="new-password">新密码</label>
+        <input id="new-password" type="password" minlength="12" maxlength="1024" required>
+        <label for="new-password2">再次输入</label>
+        <input id="new-password2" type="password" minlength="12" maxlength="1024" required>
+        <button type="submit">修改密码</button>
+      </form>
+    </section>
+    <section id="login-required" class="panel" hidden>
+      <p>会话已失效，请重新登录。</p>
+      <a href="/login">前往登录</a>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

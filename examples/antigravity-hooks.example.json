@@ -1,0 +1,31 @@
+{
+  "cloud-memory-sync": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "<REPO_ROOT>\\.venv\\Scripts\\python.exe <REPO_ROOT>\\tools\\cloud_memory\\agent_hook.py --host antigravity --event session_start",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "<REPO_ROOT>\\.venv\\Scripts\\python.exe <REPO_ROOT>\\tools\\cloud_memory\\agent_hook.py --host antigravity --event pre_invocation",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": ".*(mcp|cloud_push).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "<REPO_ROOT>\\.venv\\Scripts\\python.exe <REPO_ROOT>\\tools\\cloud_memory\\agent_hook.py --host antigravity --event pre_tool_use",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

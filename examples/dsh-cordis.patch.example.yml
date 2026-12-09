@@ -1,0 +1,21 @@
+# Append inside your DSH `cordis.patch.yml` array:
+- insert:
+    - id: mcp-cloud-memory
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: cloud_memory
+        transport: stdio
+        command: '<REPO_ROOT>\.venv\Scripts\python.exe'
+        args:
+          - '<REPO_ROOT>\tools\cloud_memory\mcp_server.py'
+          - '--config'
+          - '<REPO_ROOT>\.local\cloud-client\dsh.json'
+        toolCallTimeoutMs: 60000
+        failOnStartupError: false
+    - id: cloud-memory-approval-gate
+      name: 'file:///<REPO_ROOT_POSIX>/tools/cloud_memory/dsh-cloud-memory-gate.mjs?v=4'
+      config:
+        cacheDir: '<REPO_ROOT>\.local\cloud-cache\<PROJECT_ID>\dsh'
+        label: 'dsh'
+        defaultCwd: '<WORKSPACE_ROOT>'
+        maxHops: 3

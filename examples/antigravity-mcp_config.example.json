@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "cloud-memory": {
+      "command": "<REPO_ROOT>\\.venv\\Scripts\\python.exe",
+      "args": [
+        "<REPO_ROOT>\\tools\\cloud_memory\\mcp_server.py",
+        "--config",
+        "<REPO_ROOT>\\.local\\cloud-client\\antigravity.json"
+      ]
+    }
+  }
+}

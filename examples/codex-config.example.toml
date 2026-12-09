@@ -1,0 +1,14 @@
+[mcp_servers.cloud_memory]
+command = '<REPO_ROOT>\.venv\Scripts\python.exe'
+args = [
+  '<REPO_ROOT>\tools\cloud_memory\mcp_server.py',
+  '--config',
+  '<REPO_ROOT>\.local\cloud-client\codex.json',
+]
+default_tools_approval_mode = "prompt"
+
+[mcp_servers.cloud_memory.tools.cloud_read]
+approval_mode = "approve"
+
+[mcp_servers.cloud_memory.tools.cloud_push]
+approval_mode = "prompt"

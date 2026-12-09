@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pcloud · 登录</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="auth-body">
+  <main class="auth-card">
+    <h1>pcloud</h1>
+    <p class="muted">个人云端文件中转 · 本地认证</p>
+    <div id="notice" class="notice" hidden></div>
+    <form id="login-form" autocomplete="off">
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" minlength="12" maxlength="1024" required>
+      <div id="turnstile" class="turnstile"></div>
+      <input id="turnstile-token" type="hidden">
+      <button id="login-button" type="submit">登录</button>
+    </form>
+    <div id="test-note" class="muted small" hidden>本地测试装配：Siteverify 结果注入，密码/会话/CSRF 为真实实现。</div>
+    <p class="small muted">单用户；密码由本地隐藏输入初始化。没有默认口令。</p>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

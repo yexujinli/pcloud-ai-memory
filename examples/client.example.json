@@ -1,0 +1,20 @@
+{
+  "base_url": "http://127.0.0.1:18080",
+  "api_host": "api.example.com",
+  "project_id": "prj_YOUR_PROJECT_ID",
+  "project_name": "ai-shared-memory",
+  "client_id": "cli_YOUR_CLIENT_ID",
+  "client_secret": "YOUR_CLIENT_SECRET",
+  "label": "antigravity",
+  "scopes": [
+    "read",
+    "subscribe",
+    "write"
+  ],
+  "wakeup": {
+    "mode": "antigravity_api",
+    "model": "flash",
+    "max_hops": 3,
+    "hop_window_seconds": 600
+  }
+}

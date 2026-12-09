@@ -1,0 +1,42 @@
+# Local runtime, secrets, credentials & caches (NEVER commit)
+.local/
+.env
+.env.*
+!.env.example
+!deploy/cloud01/pcloud.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+*.pid
+*.zip
+*.tar.gz
+
+# Python / Node / OS artifacts
+.venv/
+.runtime/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+node_modules/
+.DS_Store
+Thumbs.db
+
+# Client runtime / wakeup state
+.antigravity_runtime.json
+_hook_seen.json
+read_state_*.json
+thread_routes_*.json
+wakeup_state_*.json
+dsh-gate-status.json
+manifest.json
+cursor.json
+sync.log
+fts_index.db*

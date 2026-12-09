@@ -1,0 +1,34 @@
+[Unit]
+Description=pcloud project file service (CLOUD-01)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pcloud
+Group=pcloud
+WorkingDirectory=/srv/pcloud
+Environment=PYTHONPATH=/srv/pcloud/src
+EnvironmentFile=/etc/pcloud/pcloud.env
+EnvironmentFile=-/etc/pcloud/pcloud-secrets.env
+ExecStart=/srv/pcloud/venv/bin/python -m uvicorn pcloud.main:create_app --factory --host 127.0.0.1 --port 18080 --workers 1 --log-level warning
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+MemoryHigh=220M
+MemoryMax=320M
+OOMScoreAdjust=300
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/pcloud/data
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+# 首次部署默认不 enable；需要开机自启时由 deploy.sh --enable-autostart 显式添加 [Install] 并 enable。
+
+[Install]
+WantedBy=multi-user.target

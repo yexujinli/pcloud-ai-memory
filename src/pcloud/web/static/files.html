@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pcloud · 文件</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <strong>pcloud 文件</strong>
+    <span id="who" class="muted"></span>
+    <nav>
+      <a href="/admin">安全 / 管理</a>
+      <button id="logout" class="link" type="button">退出</button>
+    </nav>
+  </header>
+  <main class="wrap">
+    <section class="panel">
+      <div class="panel-head">
+        <h2>上传</h2>
+        <div class="actions">
+          <button id="pause" type="button">暂停</button>
+          <button id="resume" type="button">继续</button>
+          <button id="cancel" type="button" class="danger">取消</button>
+        </div>
+      </div>
+      <div id="replace-note" class="notice" hidden></div>
+      <div id="uppy"></div>
+      <div class="actions">
+        <button id="upload" type="button">开始上传</button>
+        <span id="status" class="status" role="status">就绪</span>
+      </div>
+      <div id="log" class="log" aria-live="polite"></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>文件</h2>
+        <div class="actions">
+          <button id="refresh" type="button">刷新</button>
+          <button id="zip" type="button">下载选中 ZIP</button>
+        </div>
+      </div>
+      <div id="quota" class="muted small"></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th></th><th>名称</th><th>大小</th><th>版本</th><th>期限</th><th>操作</th></tr></thead>
+          <tbody id="files"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <form id="zip-form" method="post" action="/f/api/files/zip/form" hidden></form>
+  <script src="/static/app.js"></script>
+</body>
+</html>
