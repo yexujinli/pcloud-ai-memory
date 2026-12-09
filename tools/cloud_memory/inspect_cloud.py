@@ -108,7 +108,7 @@ def cmd_status(cfg_path: Path) -> int:
         print(f"云端状态 : 在线 (health={health.get('status')}, state={proj.get('state')}, scopes={','.join(proj.get('scopes', []))})")
     except CloudApiError as exc:
         print(f"云端状态 : 未连接 ({exc})")
-        print("提示     : 请确认 SSH 隧道已启动 (tools\\cloud01\\pcloud_tunnel.ps1)")
+        print("提示     : 请确认 SSH 隧道已启动 (tools\\tunnel\\pcloud_tunnel.ps1)")
 
     print("\n--- 2. 本地各工具同步缓存 ---")
     caches = _all_local_caches(cfg.project_id)

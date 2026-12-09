@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -16,6 +17,15 @@ from typing import Any
 
 _PENDING_STATUSES = {"pending", "unread", "open"}
 _DONE_STATUSES = {"done", "acked", "closed", "resolved"}
+_FM_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _sanitize_fm_value(val: Any, max_len: int = 256) -> str:
+    cleaned = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", str(val if val is not None else ""))
+    cleaned = re.sub(r" +", " ", cleaned).strip()
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip()
+    return cleaned
 
 
 # ---------------------------------------------------------------------------
@@ -70,15 +80,20 @@ def apply_frontmatter(
     ]):
         return content
     existing, body = parse_frontmatter(content)
-    meta = dict(existing)
+    meta: dict[str, str] = {}
+    for ek, ev in existing.items():
+        if _FM_KEY_RE.fullmatch(str(ek)):
+            sv = _sanitize_fm_value(ev)
+            if sv:
+                meta[str(ek)] = sv
     if from_agent.strip():
-        meta["from"] = from_agent.strip()
+        meta["from"] = _sanitize_fm_value(from_agent, 64)
     if to.strip():
-        meta["to"] = to.strip()
+        meta["to"] = _sanitize_fm_value(to, 64)
     if status.strip():
-        meta["status"] = status.strip()
+        meta["status"] = _sanitize_fm_value(status, 64)
     if thread.strip():
-        meta["thread"] = thread.strip()
+        meta["thread"] = _sanitize_fm_value(thread, 128)
     if auto_run is not None:
         meta["auto_run"] = "true" if auto_run else "false"
     if hop is not None:
@@ -86,7 +101,7 @@ def apply_frontmatter(
     if max_hops is not None:
         meta["max_hops"] = str(max(1, min(int(max_hops), 10)))
     if target_session.strip():
-        meta["target_session"] = target_session.strip()
+        meta["target_session"] = _sanitize_fm_value(target_session, 128)
     meta["updated_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     ordered_keys = [

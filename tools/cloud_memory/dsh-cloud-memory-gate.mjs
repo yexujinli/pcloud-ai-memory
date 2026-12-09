@@ -25,8 +25,28 @@ const MAX_NOTICE_CHARS = 900;
 const DEFAULT_MAX_HOPS = 3;
 const HARD_MAX_HOPS = 10;
 const DEFAULT_HOP_WINDOW_SECONDS = 600;
+const DEFAULT_GLOBAL_MAX_WAKEUPS = 10;
+const HARD_GLOBAL_MAX_WAKEUPS = 50;
+const DEFAULT_GLOBAL_WINDOW_SECONDS = 600;
+const DEFAULT_MIN_COOLDOWN_SECONDS = 5;
 const MAX_DISPATCHED_RECORDS = 512;
 const DONE_STATUSES = new Set(['done', 'acked', 'closed', 'resolved']);
+const SAFE_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function validateSessionId(val) {
+  const s = String(val ?? '').trim();
+  return s && SAFE_SESSION_ID_RE.test(s) ? s : '';
+}
+
+function sanitizeInline(val, maxLen = 120) {
+  let s = String(val ?? '')
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .replace(/`/g, "'")
+    .replace(/ +/g, ' ')
+    .trim();
+  if (s.length > maxLen) s = s.slice(0, maxLen).trimEnd();
+  return s;
+}
 
 function parseFrontmatter(text) {
   const normalized = String(text ?? '').replace(/\r\n/g, '\n');
@@ -94,8 +114,8 @@ function loadThreadRoutes(cacheDir, label) {
 }
 
 function saveThreadRoute(cacheDir, label, thread, sessionId, remotePath = '', title = '') {
-  const cleanThread = String(thread || '').trim();
-  const cleanSid = String(sessionId || '').trim();
+  const cleanThread = sanitizeInline(thread, 120);
+  const cleanSid = validateSessionId(sessionId);
   if (!cacheDir || !cleanThread || !cleanSid) return;
   const routesPath = path.join(cacheDir, `thread_routes_${safeLabel(label)}.json`);
   const routes = readJsonDict(routesPath);
@@ -121,7 +141,8 @@ function loadWakeupState(cacheDir, label) {
   const threadHops = raw.thread_hops && typeof raw.thread_hops === 'object' && !Array.isArray(raw.thread_hops)
     ? raw.thread_hops
     : {};
-  return { dispatched, thread_hops: threadHops };
+  const globalWakeups = Array.isArray(raw.global_wakeups) ? raw.global_wakeups : [];
+  return { dispatched, thread_hops: threadHops, global_wakeups: globalWakeups };
 }
 
 function saveWakeupState(cacheDir, label, state) {
@@ -169,17 +190,21 @@ function buildWakeupPrompt({
   maxHops,
   priorSessionId,
 }) {
+  const safeSender = sanitizeInline(sender, 64) || '其他客户端';
+  const safePath = sanitizeInline(remotePath, 200);
+  const safeThread = sanitizeInline(thread, 120) || safePath;
+  const safePrior = validateSessionId(priorSessionId);
   const lines = [
-    `[云端交接自动唤醒] 收到来自 ${sender || '其他客户端'} 的云端交接单：\`${remotePath}\` (v${version ?? '?'}，thread=\`${thread}\`，第 ${nextHop}/${maxHops} 跳)。`,
-    `1. 请先调用 \`mcp__cloud_memory__cloud_read\`（参数 \`path="${remotePath}"\`）读取完整交接内容并执行。`,
+    `[云端交接自动唤醒] 收到来自 ${safeSender} 的云端交接单：\`${safePath}\` (v${version ?? '?'}，thread=\`${safeThread}\`，第 ${nextHop}/${maxHops} 跳)。`,
+    `1. 请先调用 \`mcp__cloud_memory__cloud_read\`（参数 \`path="${safePath}"\`）读取完整交接内容并执行。`,
   ];
-  if (priorSessionId) {
-    lines.push(`2. 该线程此前对应的会话 ID：\`${priorSessionId}\`。`);
+  if (safePrior) {
+    lines.push(`2. 该线程此前对应的会话 ID：\`${safePrior}\`。`);
   }
   if (nextHop >= maxHops) {
     lines.push(`3. 注意防循环上限：本线程已达最大自动跳数（${nextHop}/${maxHops}）；如需回写云端，请不要再开启 \`auto_run=true\`。`);
   } else {
-    lines.push(`3. 如需把结果自动交回对方，调用 \`cloud_push\` 时请保持 \`thread="${thread}"\` 并传入 \`hop=${nextHop}\`（仅在需要对方继续自动接力时设 \`auto_run=true\`）。`);
+    lines.push(`3. 如需把结果自动交回对方，调用 \`cloud_push\` 时请保持 \`thread="${safeThread}"\` 并传入 \`hop=${nextHop}\`（仅在需要对方继续自动接力时设 \`auto_run=true\`）。`);
   }
   lines.push('4. 所有审批规则照常生效；严禁输出任何密钥、client_secret 或 token。');
   return lines.join('\n');
@@ -238,11 +263,14 @@ export function scanLocalInbox(cacheDir, label) {
 }
 
 function formatInboxNotice(label, inbox) {
-  const lines = [`[cloud-memory 状态摘要 (client=${label})]`];
+  const lines = [`[cloud-memory 状态摘要 (client=${sanitizeInline(label, 64)})]`];
   lines.push(`- 你有 ${inbox.length} 条未处理云端交接单（建议先调 mcp__cloud_memory__cloud_read 查看）：`);
   for (const item of inbox.slice(0, 4)) {
-    const thread = item.thread ? ` thread=${item.thread}` : '';
-    lines.push(`  * ${item.path} (来自 ${item.from}, v${item.version ?? '?'}${thread})`);
+    const safeThread = sanitizeInline(item.thread, 120);
+    const thread = safeThread ? ` thread=${safeThread}` : '';
+    const safeFrom = sanitizeInline(item.from, 64) || '未知来源';
+    const safePath = sanitizeInline(item.path, 180);
+    lines.push(`  * ${safePath} (来自 ${safeFrom}, v${item.version ?? '?'}${thread})`);
   }
   lines.push("- 跨会话记忆与检索可用 cloud_read；写交接或上传用 cloud_push（写交接带 to='codex'|'antigravity'|'dsh'）。");
   let text = lines.join('\n');
@@ -250,16 +278,66 @@ function formatInboxNotice(label, inbox) {
   return text;
 }
 
-export function evaluateCloudPushPreExecute(toolName, rawArgs) {
+function isTargetCloudPushTool(normalizedName, configuredServerName = '') {
+  if (!normalizedName) return false;
+  const server = String(configuredServerName || '').trim().toLowerCase();
+  if (server) {
+    const serverAlt = server.replace(/-/g, '_');
+    const serverDash = server.replace(/_/g, '-');
+    if (
+      normalizedName === `mcp__${server}__cloud_push` ||
+      normalizedName === `mcp__${serverAlt}__cloud_push` ||
+      normalizedName === `mcp__${serverDash}__cloud_push`
+    ) {
+      return true;
+    }
+  }
+  return (
+    normalizedName === 'cloud_push' ||
+    normalizedName.endsWith('__cloud_push') ||
+    normalizedName.endsWith('.cloud_push')
+  );
+}
+
+export function evaluateCloudPushPreExecute(toolName, rawArgs, options = {}) {
   const normalizedName = String(toolName || '').trim().toLowerCase();
-  if (
-    normalizedName !== 'mcp__cloud_memory__cloud_push' &&
-    normalizedName !== 'mcp__cloud-memory__cloud_push'
-  ) {
+  if (!isTargetCloudPushTool(normalizedName, options?.serverName)) {
     return null;
   }
 
-  const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
+  let args = {};
+  let unparseable = false;
+  if (typeof rawArgs === 'string') {
+    const trimmed = rawArgs.trim();
+    if (trimmed) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          args = parsed;
+        } else {
+          unparseable = true;
+        }
+      } catch {
+        unparseable = true;
+      }
+    }
+  } else if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    args = rawArgs;
+  } else if (rawArgs !== undefined && rawArgs !== null) {
+    unparseable = true;
+  }
+
+  if (unparseable) {
+    return {
+      kind: 'ask',
+      reason: 'cloud_push arguments could not be parsed cleanly (fail-closed). Explicit confirmation required.',
+      displayReason: {
+        en: 'cloud_push arguments could not be parsed cleanly (fail-closed). Explicit confirmation required.',
+        zh: 'cloud_push 参数解析异常，按 fail-closed 策略要求人工确认后才允许执行。',
+      },
+    };
+  }
+
   const targetPath = typeof args.path === 'string' ? args.path.trim() : '';
   const localPaths = args.local_paths;
   const hasLocal =
@@ -300,6 +378,9 @@ export function evaluateDshAutoWakeup({
   content,
   maxHops = DEFAULT_MAX_HOPS,
   hopWindowSeconds = DEFAULT_HOP_WINDOW_SECONDS,
+  globalMaxWakeups = DEFAULT_GLOBAL_MAX_WAKEUPS,
+  globalWindowSeconds = DEFAULT_GLOBAL_WINDOW_SECONDS,
+  minCooldownSeconds = DEFAULT_MIN_COOLDOWN_SECONDS,
   fixedSessionId = '',
   nowMs = Date.now(),
 }) {
@@ -338,7 +419,7 @@ export function evaluateDshAutoWakeup({
     return { eligible: false, skipReason: 'already_dispatched' };
   }
 
-  // Safety Valve 2: hop limit + rolling time window circuit breaker
+  // Safety Valve 2: hop limit + rolling time window + global circuit breaker
   const cfgMax = Math.max(1, Math.min(parseIntOr(maxHops, DEFAULT_MAX_HOPS), HARD_MAX_HOPS));
   const metaMax = meta.max_hops ? parseIntOr(meta.max_hops, cfgMax) : cfgMax;
   const effectiveMaxHops = Math.max(1, Math.min(metaMax, cfgMax, HARD_MAX_HOPS));
@@ -353,7 +434,7 @@ export function evaluateDshAutoWakeup({
     };
   }
 
-  const thread = String(meta.thread || '').trim() || remotePath;
+  const thread = sanitizeInline(meta.thread || '', 120) || remotePath;
   const windowMs = Math.max(30, parseIntOr(hopWindowSeconds, DEFAULT_HOP_WINDOW_SECONDS)) * 1000;
   const rawThreadHops = Array.isArray(wakeupState.thread_hops[thread]) ? wakeupState.thread_hops[thread] : [];
   const recentHops = rawThreadHops.filter(
@@ -370,27 +451,69 @@ export function evaluateDshAutoWakeup({
     };
   }
 
+  const effectiveGlobalMax = Math.max(1, Math.min(parseIntOr(globalMaxWakeups, DEFAULT_GLOBAL_MAX_WAKEUPS), HARD_GLOBAL_MAX_WAKEUPS));
+  const globalWinMs = Math.max(30, parseIntOr(globalWindowSeconds, DEFAULT_GLOBAL_WINDOW_SECONDS)) * 1000;
+  const cooldownMs = Math.max(0, parseIntOr(minCooldownSeconds, DEFAULT_MIN_COOLDOWN_SECONDS)) * 1000;
+  const recentGlobal = wakeupState.global_wakeups.filter(
+    (ts) => typeof ts === 'number' && Number.isFinite(ts) && (nowMs - ts) <= globalWinMs,
+  );
+  if (recentGlobal.length >= effectiveGlobalMax) {
+    return {
+      eligible: false,
+      skipReason: 'global_wakeup_limit_reached',
+      remotePath,
+      thread,
+      hop,
+      maxHops: effectiveMaxHops,
+    };
+  }
+  if (cooldownMs > 0 && recentGlobal.length > 0 && (nowMs - Math.max(...recentGlobal)) < cooldownMs) {
+    return {
+      eligible: false,
+      skipReason: 'wakeup_cooldown_active',
+      remotePath,
+      thread,
+      hop,
+      maxHops: effectiveMaxHops,
+    };
+  }
+
   // 3-Level Conversation Window Routing
-  const explicitSid = String(meta.target_session || '').trim() || String(fixedSessionId || '').trim();
+  const rawMetaTarget = String(meta.target_session || '').trim();
+  if (rawMetaTarget && !validateSessionId(rawMetaTarget)) {
+    return {
+      eligible: false,
+      skipReason: 'invalid_target_session',
+      remotePath,
+      thread,
+      hop,
+      maxHops: effectiveMaxHops,
+    };
+  }
+  const explicitSid = validateSessionId(rawMetaTarget) || validateSessionId(fixedSessionId);
   const routes = loadThreadRoutes(cacheDir, label);
   const existingRoute = routes[thread];
+  const cachedSid = existingRoute && typeof existingRoute.session_id === 'string'
+    ? validateSessionId(existingRoute.session_id)
+    : '';
 
   let routeKind = 'new_thread';
   let targetSessionId = '';
   if (explicitSid) {
     routeKind = 'explicit';
     targetSessionId = explicitSid;
-  } else if (existingRoute && typeof existingRoute.session_id === 'string' && existingRoute.session_id.trim()) {
+  } else if (cachedSid) {
     routeKind = 'existing_thread';
-    targetSessionId = existingRoute.session_id.trim();
+    targetSessionId = cachedSid;
   }
 
   const nextHop = hop + 1;
   const title = `[云端交接] ${thread}`;
+  const safeSender = sanitizeInline(meta.from || '', 64);
   const prompt = buildWakeupPrompt({
     remotePath,
     version,
-    sender: String(meta.from || '').trim(),
+    sender: safeSender,
     thread,
     nextHop,
     maxHops: effectiveMaxHops,
@@ -403,7 +526,7 @@ export function evaluateDshAutoWakeup({
     version,
     versionId,
     dedupKey,
-    sender: String(meta.from || '').trim(),
+    sender: safeSender,
     thread,
     routeKind,
     targetSessionId,
@@ -415,7 +538,18 @@ export function evaluateDshAutoWakeup({
   };
 }
 
-function reserveWakeupDispatch(cacheDir, label, plan, hopWindowSeconds = DEFAULT_HOP_WINDOW_SECONDS, nowMs = Date.now()) {
+function reserveWakeupDispatch(
+  cacheDir,
+  label,
+  plan,
+  {
+    hopWindowSeconds = DEFAULT_HOP_WINDOW_SECONDS,
+    globalMaxWakeups = DEFAULT_GLOBAL_MAX_WAKEUPS,
+    globalWindowSeconds = DEFAULT_GLOBAL_WINDOW_SECONDS,
+    minCooldownSeconds = DEFAULT_MIN_COOLDOWN_SECONDS,
+    nowMs = Date.now(),
+  } = {},
+) {
   const state = loadWakeupState(cacheDir, label);
   if (Object.hasOwn(state.dispatched, plan.dedupKey)) {
     return false;
@@ -428,8 +562,22 @@ function reserveWakeupDispatch(cacheDir, label, plan, hopWindowSeconds = DEFAULT
   if (recent.length >= plan.maxHops) {
     return false;
   }
+  const effectiveGlobalMax = Math.max(1, Math.min(parseIntOr(globalMaxWakeups, DEFAULT_GLOBAL_MAX_WAKEUPS), HARD_GLOBAL_MAX_WAKEUPS));
+  const globalWinMs = Math.max(30, parseIntOr(globalWindowSeconds, DEFAULT_GLOBAL_WINDOW_SECONDS)) * 1000;
+  const cooldownMs = Math.max(0, parseIntOr(minCooldownSeconds, DEFAULT_MIN_COOLDOWN_SECONDS)) * 1000;
+  const recentGlobal = state.global_wakeups.filter(
+    (ts) => typeof ts === 'number' && Number.isFinite(ts) && (nowMs - ts) <= globalWinMs,
+  );
+  if (recentGlobal.length >= effectiveGlobalMax) {
+    return false;
+  }
+  if (cooldownMs > 0 && recentGlobal.length > 0 && (nowMs - Math.max(...recentGlobal)) < cooldownMs) {
+    return false;
+  }
   recent.push(nowMs);
+  recentGlobal.push(nowMs);
   state.thread_hops[plan.thread] = recent;
+  state.global_wakeups = recentGlobal;
   state.dispatched[plan.dedupKey] = {
     path: plan.remotePath,
     version: plan.version,
@@ -452,12 +600,20 @@ export async function dispatchDshWakeup({
   plan,
   defaultCwd = process.cwd(),
   hopWindowSeconds = DEFAULT_HOP_WINDOW_SECONDS,
+  globalMaxWakeups = DEFAULT_GLOBAL_MAX_WAKEUPS,
+  globalWindowSeconds = DEFAULT_GLOBAL_WINDOW_SECONDS,
+  minCooldownSeconds = DEFAULT_MIN_COOLDOWN_SECONDS,
 }) {
   const controller = ctx.get?.('sessionController');
   if (!controller) {
     return { ok: false, error: 'session_controller_unavailable' };
   }
-  if (!reserveWakeupDispatch(cacheDir, label, plan, hopWindowSeconds)) {
+  if (!reserveWakeupDispatch(cacheDir, label, plan, {
+    hopWindowSeconds,
+    globalMaxWakeups,
+    globalWindowSeconds,
+    minCooldownSeconds,
+  })) {
     return { ok: false, error: 'already_dispatched_or_circuit_open' };
   }
 
@@ -549,18 +705,33 @@ function writeStatusFile(cacheDir, extra) {
 export function apply(ctx, config = {}) {
   const cacheDir = typeof config.cacheDir === 'string' ? config.cacheDir : '';
   const label = typeof config.label === 'string' && config.label.trim() ? config.label.trim() : 'dsh';
+  const serverName = typeof config.serverName === 'string' ? config.serverName.trim() : '';
   const defaultCwd = typeof config.defaultCwd === 'string' && config.defaultCwd.trim()
     ? config.defaultCwd.trim()
     : process.cwd();
   const maxHops = parseIntOr(config.maxHops, DEFAULT_MAX_HOPS);
   const hopWindowSeconds = parseIntOr(config.hopWindowSeconds, DEFAULT_HOP_WINDOW_SECONDS);
+  const globalMaxWakeups = parseIntOr(config.globalMaxWakeups, DEFAULT_GLOBAL_MAX_WAKEUPS);
+  const globalWindowSeconds = parseIntOr(config.globalWindowSeconds, DEFAULT_GLOBAL_WINDOW_SECONDS);
+  const minCooldownSeconds = parseIntOr(config.minCooldownSeconds, DEFAULT_MIN_COOLDOWN_SECONDS);
 
-  // 1. Native DSH pre-execute approval gate for cloud_push (read-only cloud_read passes through untouched)
+  // 1. Native DSH pre-execute approval gate for cloud_push (fail-closed on errors; read-only cloud_read passes through)
   ctx.on(
     'tools/pre-execute',
     async (exec, next) => {
-      const decision = evaluateCloudPushPreExecute(exec?.name, exec?.arguments);
-      if (decision) return decision;
+      try {
+        const decision = evaluateCloudPushPreExecute(exec?.name, exec?.arguments, { serverName });
+        if (decision) return decision;
+      } catch {
+        return {
+          kind: 'ask',
+          reason: 'cloud-memory approval gate error (fail-closed). Explicit confirmation required.',
+          displayReason: {
+            en: 'cloud-memory approval gate error (fail-closed). Explicit confirmation required.',
+            zh: 'cloud-memory 审批门控异常，按 fail-closed 策略要求人工确认后才允许执行。',
+          },
+        };
+      }
       return next();
     },
     { prepend: true },
@@ -652,6 +823,9 @@ export function apply(ctx, config = {}) {
           content,
           maxHops,
           hopWindowSeconds,
+          globalMaxWakeups,
+          globalWindowSeconds,
+          minCooldownSeconds,
         });
         if (!plan.eligible || inFlight.has(plan.dedupKey)) continue;
 
@@ -664,6 +838,9 @@ export function apply(ctx, config = {}) {
             plan,
             defaultCwd,
             hopWindowSeconds,
+            globalMaxWakeups,
+            globalWindowSeconds,
+            minCooldownSeconds,
           });
           lastWakeup = {
             path: remotePath,

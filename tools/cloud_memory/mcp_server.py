@@ -39,6 +39,14 @@ from pathlib import Path
 from typing import Any
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024  # matches server MAX_PUBLISH_BYTES (32 MiB)
+MAX_UNCOMPRESSED_ARCHIVE_BYTES = 128 * 1024 * 1024  # 128 MiB uncompressed cap
+MAX_ARCHIVE_FILES = 2000
+
+_SENSITIVE_DIR_NAMES: frozenset[str] = frozenset({".local", ".ssh", ".gnupg", ".aws", ".git"})
+_SENSITIVE_FILE_NAMES: frozenset[str] = frozenset(
+    {".env", ".antigravity_runtime.json", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
+)
+_SENSITIVE_SUFFIXES: frozenset[str] = frozenset({".key", ".pem", ".p12", ".pfx", ".kdbx"})
 
 ALLOWED_CLOUD_PREFIXES: tuple[str, ...] = (
     "inbox/codex/",
@@ -96,6 +104,33 @@ def _registered_inbox_labels() -> set[str]:
             except Exception:
                 pass
     return labels
+
+
+def is_sensitive_local_path(path: Path) -> bool:
+    """Block sensitive secret directories, key files, and env files from local upload."""
+    parts = [p.casefold() for p in path.parts]
+    if any(part in _SENSITIVE_DIR_NAMES for part in parts):
+        return True
+    name = path.name.casefold()
+    if name in _SENSITIVE_FILE_NAMES or name.startswith(".env."):
+        return True
+    return path.suffix.casefold() in _SENSITIVE_SUFFIXES
+
+
+def _resolve_allowed_upload_roots(cfg: ClientConfig) -> list[Path]:
+    raw_roots: list[str] = list(getattr(cfg, "allowed_upload_roots", ()) or ())
+    env_roots = os.environ.get("PCLOUD_ALLOWED_UPLOAD_ROOTS", "")
+    if env_roots.strip():
+        raw_roots.extend(r.strip() for r in env_roots.split(os.pathsep) if r.strip())
+    if not raw_roots:
+        return [DEV_ROOT.resolve()]
+    resolved: list[Path] = []
+    for r in raw_roots:
+        try:
+            resolved.append(Path(r).expanduser().resolve())
+        except OSError:
+            continue
+    return resolved or [DEV_ROOT.resolve()]
 
 
 def validate_cloud_path(
@@ -548,14 +583,26 @@ class CloudMemoryTools:
 
         if has_local:
             assert local_paths is not None
+            allowed_roots = _resolve_allowed_upload_roots(self.cfg)
             resolved_inputs: list[Path] = []
             missing: list[str] = []
             for raw_p in local_paths:
-                p = Path(str(raw_p)).expanduser().resolve()
+                raw_path = Path(str(raw_p)).expanduser()
+                if raw_path.is_symlink():
+                    return {"ok": False, "error": "symlink_not_allowed", "path": str(raw_p)}
+                p = raw_path.resolve(strict=False)
                 if not p.exists():
                     missing.append(str(raw_p))
-                else:
-                    resolved_inputs.append(p)
+                    continue
+                if not any(p.is_relative_to(root) for root in allowed_roots):
+                    return {
+                        "ok": False,
+                        "error": "local_path_outside_allowed_roots",
+                        "path": str(raw_p),
+                    }
+                if is_sensitive_local_path(raw_path) or is_sensitive_local_path(p):
+                    return {"ok": False, "error": "sensitive_path_blocked", "path": str(raw_p)}
+                resolved_inputs.append(p)
             if missing:
                 return {"ok": False, "error": "local_path_not_found", "missing": missing}
 
@@ -568,6 +615,7 @@ class CloudMemoryTools:
 
             entries: list[tuple[str, Path]] = []
             used_names: set[str] = set()
+            total_uncompressed = 0
 
             def _unique_arcname(candidate: str) -> str:
                 if candidate not in used_names:
@@ -588,18 +636,61 @@ class CloudMemoryTools:
             skip_dirs = {"__pycache__", ".git", "node_modules"}
             for p in resolved_inputs:
                 if p.is_file():
+                    total_uncompressed += p.stat().st_size
+                    if len(entries) + 1 > MAX_ARCHIVE_FILES:
+                        return {
+                            "ok": False,
+                            "error": "too_many_files",
+                            "max_files": MAX_ARCHIVE_FILES,
+                        }
                     entries.append((_unique_arcname(p.name), p))
                 elif p.is_dir():
-                    for child in sorted(p.rglob("*")):
-                        if not child.is_file():
-                            continue
-                        rel_parts = child.relative_to(p).parts
-                        if any(part in skip_dirs for part in rel_parts):
-                            continue
-                        if child.name.lower().endswith(".tmp"):
-                            continue
-                        arc = f"{p.name}/{'/'.join(rel_parts)}"
-                        entries.append((_unique_arcname(arc), child))
+                    for dirpath, dirnames, filenames in os.walk(p, followlinks=False):
+                        dp = Path(dirpath)
+                        dirnames[:] = [
+                            d
+                            for d in sorted(dirnames)
+                            if d not in skip_dirs
+                            and d.casefold() not in _SENSITIVE_DIR_NAMES
+                            and not (dp / d).is_symlink()
+                        ]
+                        for fname in sorted(filenames):
+                            child = dp / fname
+                            if child.is_symlink():
+                                continue
+                            try:
+                                child_resolved = child.resolve()
+                            except OSError:
+                                continue
+                            if not child_resolved.is_relative_to(p) or not any(
+                                child_resolved.is_relative_to(root) for root in allowed_roots
+                            ):
+                                continue
+                            if not child_resolved.is_file():
+                                continue
+                            if (
+                                is_sensitive_local_path(child)
+                                or is_sensitive_local_path(child_resolved)
+                                or child.name.lower().endswith(".tmp")
+                            ):
+                                continue
+                            total_uncompressed += child_resolved.stat().st_size
+                            if len(entries) + 1 > MAX_ARCHIVE_FILES:
+                                return {
+                                    "ok": False,
+                                    "error": "too_many_files",
+                                    "max_files": MAX_ARCHIVE_FILES,
+                                }
+                            if use_zip and total_uncompressed > MAX_UNCOMPRESSED_ARCHIVE_BYTES:
+                                return {
+                                    "ok": False,
+                                    "error": "uncompressed_size_too_large",
+                                    "size": total_uncompressed,
+                                    "max_bytes": MAX_UNCOMPRESSED_ARCHIVE_BYTES,
+                                }
+                            rel_parts = child.relative_to(p).parts
+                            arc = f"{p.name}/{'/'.join(rel_parts)}"
+                            entries.append((_unique_arcname(arc), child_resolved))
 
             if not entries:
                 return {"ok": False, "error": "no_files_to_upload"}
@@ -624,10 +715,24 @@ class CloudMemoryTools:
                 )
             else:
                 use_zip = True
+                if total_uncompressed > MAX_UNCOMPRESSED_ARCHIVE_BYTES:
+                    return {
+                        "ok": False,
+                        "error": "uncompressed_size_too_large",
+                        "size": total_uncompressed,
+                        "max_bytes": MAX_UNCOMPRESSED_ARCHIVE_BYTES,
+                    }
                 buf = io.BytesIO()
                 with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
                     for arcname, src_path in entries:
                         zf.write(src_path, arcname=arcname)
+                        if buf.tell() > MAX_UPLOAD_BYTES:
+                            return {
+                                "ok": False,
+                                "error": "archive_too_large",
+                                "size": buf.tell(),
+                                "max_bytes": MAX_UPLOAD_BYTES,
+                            }
                 raw = buf.getvalue()
                 if len(raw) > MAX_UPLOAD_BYTES:
                     return {

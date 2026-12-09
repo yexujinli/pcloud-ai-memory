@@ -3,12 +3,21 @@ $ErrorActionPreference = 'SilentlyContinue'
 
 $SshExe = if ($env:PCLOUD_SSH_EXE) { $env:PCLOUD_SSH_EXE } else { 'C:\Windows\System32\OpenSSH\ssh.exe' }
 $KnownHosts = if ($env:PCLOUD_KNOWN_HOSTS) { $env:PCLOUD_KNOWN_HOSTS } else { Join-Path $env:USERPROFILE '.ssh\known_hosts' }
-$TargetHost = if ($env:PCLOUD_SSH_TARGET) { $env:PCLOUD_SSH_TARGET } else { 'root@YOUR_SERVER_IP' }
+$TargetHost = if ($env:PCLOUD_SSH_TARGET) { $env:PCLOUD_SSH_TARGET.Trim() } else { 'pcloud-tunnel@YOUR_SERVER_IP' }
 $LocalPort = if ($env:PCLOUD_LOCAL_PORT) { [int]$env:PCLOUD_LOCAL_PORT } else { 18080 }
 $RemotePort = if ($env:PCLOUD_REMOTE_PORT) { [int]$env:PCLOUD_REMOTE_PORT } else { 18080 }
 
-if ($TargetHost -eq 'root@YOUR_SERVER_IP') {
-    Write-Error 'Set $env:PCLOUD_SSH_TARGET (e.g. root@203.0.113.10) before starting the tunnel.'
+if (
+    [string]::IsNullOrWhiteSpace($TargetHost) -or
+    $TargetHost -in @('pcloud-tunnel@YOUR_SERVER_IP', 'root@YOUR_SERVER_IP') -or
+    $TargetHost -match '^-' -or
+    $TargetHost -match '[\s\x00-\x1f]'
+) {
+    Write-Error 'Set $env:PCLOUD_SSH_TARGET to a valid user@host (e.g. pcloud-tunnel@203.0.113.10) before starting the tunnel.'
+    exit 2
+}
+if ($LocalPort -lt 1 -or $LocalPort -gt 65535 -or $RemotePort -lt 1 -or $RemotePort -gt 65535) {
+    Write-Error 'PCLOUD_LOCAL_PORT and PCLOUD_REMOTE_PORT must be between 1 and 65535.'
     exit 2
 }
 
@@ -63,12 +72,13 @@ try {
             '-L', "[::1]:${LocalPort}:127.0.0.1:${RemotePort}",
             '-o', 'BatchMode=yes',
             '-o', 'StrictHostKeyChecking=yes',
-            '-o', ('UserKnownHostsFile=' + $KnownHosts),
+            '-o', ('"UserKnownHostsFile=' + $KnownHosts + '"'),
             '-o', 'ForwardAgent=no',
             '-o', 'ExitOnForwardFailure=yes',
             '-o', 'ServerAliveInterval=30',
             '-o', 'ServerAliveCountMax=3',
             '-o', 'ConnectTimeout=10',
+            '--',
             $TargetHost
         )
         Write-Log 'connecting ssh tunnel...'

@@ -2,7 +2,7 @@
 
 Design notes:
 - Always uses `urllib.request.ProxyHandler({})` so loopback traffic to
-  `http://127.0.0.1:18080` bypasses Windows system proxies (e.g. v2rayN).
+  `http://127.0.0.1:18080` bypasses Windows system proxies.
 - Sends explicit `Host: <api_host>` (e.g. `api.example.com`) required by
   `GuardMiddleware` host routing.
 - Automatically issues and refreshes Bearer tokens, retrying once on HTTP 401.
@@ -55,6 +55,7 @@ class ClientConfig:
     scopes: tuple[str, ...] = ()
     config_path: Path | None = None
     wakeup: dict[str, Any] = field(default_factory=dict)
+    allowed_upload_roots: tuple[str, ...] = ()
 
     def __repr__(self) -> str:
         return (
@@ -92,6 +93,10 @@ def load_client_config(path: str | Path) -> ClientConfig:
     scopes = tuple(str(s) for s in scopes_raw if isinstance(s, str))
     wakeup_raw = raw.get("wakeup")
     wakeup = dict(wakeup_raw) if isinstance(wakeup_raw, dict) else {}
+    roots_raw = raw.get("allowed_upload_roots") or []
+    allowed_upload_roots = tuple(
+        str(r).strip() for r in roots_raw if isinstance(r, str) and r.strip()
+    )
     return ClientConfig(
         base_url=raw["base_url"].strip().rstrip("/"),
         api_host=raw["api_host"].strip(),
@@ -103,6 +108,7 @@ def load_client_config(path: str | Path) -> ClientConfig:
         scopes=scopes,
         config_path=cfg_path,
         wakeup=wakeup,
+        allowed_upload_roots=allowed_upload_roots,
     )
 
 
@@ -123,7 +129,7 @@ def safe_cache_relpath(remote_path: str) -> PurePosixPath:
     return PurePosixPath(*parts)
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
+def atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     try:
@@ -131,7 +137,17 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        if mode is not None:
+            try:
+                os.chmod(tmp, mode)
+            except OSError:
+                pass
         os.replace(tmp, path)
+        if mode is not None:
+            try:
+                os.chmod(path, mode)
+            except OSError:
+                pass
     except Exception:
         try:
             tmp.unlink(missing_ok=True)
@@ -140,9 +156,9 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
         raise
 
 
-def atomic_write_json(path: Path, payload: Any) -> None:
+def atomic_write_json(path: Path, payload: Any, *, mode: int | None = None) -> None:
     raw = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    atomic_write_bytes(path, raw)
+    atomic_write_bytes(path, raw, mode=mode)
 
 
 def _parse_error_code(body: bytes, fallback: str) -> str:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -33,20 +34,22 @@ SEEN_PATH = DEV_ROOT / ".local" / "cloud-client" / "_hook_seen.json"
 MAX_NOTICE_CHARS = 900
 
 
-def _read_stdin_json() -> dict[str, Any]:
+def _read_stdin_json(*, strict: bool = False) -> dict[str, Any]:
     if sys.stdin is None or sys.stdin.isatty():
+        if strict:
+            raise ValueError("missing_hook_payload")
         return {}
-    try:
-        raw = sys.stdin.read()
-    except Exception:
-        return {}
+    raw = sys.stdin.read()
     if not raw or not raw.strip():
+        if strict:
+            raise ValueError("empty_hook_payload")
         return {}
-    try:
-        parsed = json.loads(raw)
-        return parsed if isinstance(parsed, dict) else {}
-    except Exception:
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        if strict:
+            raise ValueError("invalid_hook_payload_type")
         return {}
+    return parsed
 
 
 def _conversation_key(host: str, payload: dict[str, Any]) -> str:
@@ -79,17 +82,25 @@ def _save_seen(seen_path: Path, data: dict[str, str]) -> None:
     atomic_write_json(seen_path, data)
 
 
+def _sanitize_notice_field(val: Any, max_len: int = 80) -> str:
+    s = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", str(val or ""))
+    s = re.sub(r" +", " ", s).strip()
+    return s[:max_len].rstrip() if len(s) > max_len else s
+
+
 def _format_notice(
     label: str,
     inbox: list[dict[str, Any]],
 ) -> str:
-    lines: list[str] = [f"[cloud-memory 状态摘要 (client={label})]"]
+    lines: list[str] = [f"[cloud-memory 状态摘要 (client={_sanitize_notice_field(label, 64)})]"]
     if inbox:
         lines.append(f"- 你有 {len(inbox)} 条未处理云端交接单（建议先调 cloud_read 查看）：")
         for item in inbox[:4]:
-            sender = item.get("from") or "未知来源"
-            thread = f" thread={item['thread']}" if item.get("thread") else ""
-            lines.append(f"  * {item['path']} (来自 {sender}, v{item.get('version')}{thread})")
+            sender = _sanitize_notice_field(item.get("from"), 64) or "未知来源"
+            raw_thread = _sanitize_notice_field(item.get("thread"), 120)
+            thread = f" thread={raw_thread}" if raw_thread else ""
+            safe_path = _sanitize_notice_field(item.get("path"), 180)
+            lines.append(f"  * {safe_path} (来自 {sender}, v{item.get('version')}{thread})")
     lines.append("- 跨会话记忆与检索可用 cloud_read；写交接或上传用 cloud_push（写交接带 to='codex'|'antigravity'|'dsh'）。")
     text = "\n".join(lines)
     if len(text) > MAX_NOTICE_CHARS:
@@ -225,8 +236,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default="", help="Optional client config path override")
     args = parser.parse_args(argv)
 
-    payload = _read_stdin_json()
     try:
+        payload = _read_stdin_json(strict=(args.event == "pre_tool_use"))
         out, _ = handle_hook(
             host=args.host,
             event=args.event,
@@ -234,7 +245,13 @@ def main(argv: list[str] | None = None) -> int:
             client_config_path=Path(args.config) if args.config else None,
         )
     except Exception:
-        out = {"decision": "allow"} if args.event == "pre_tool_use" else {}  # Never block or crash the host agent loop
+        if args.event == "pre_tool_use":
+            out = {
+                "decision": "ask",
+                "reason": "cloud-memory 审批钩子发生异常，默认转入人工确认（fail-closed）。",
+            }
+        else:
+            out = {}  # Non-blocking for passive notice hooks
     print(json.dumps(out, ensure_ascii=False))
     return 0
 

@@ -25,13 +25,16 @@ from __future__ import annotations
 
 import datetime
 import glob
+import ipaddress
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,8 +56,63 @@ from tools.cloud_memory.state_store import (
 DEFAULT_MAX_HOPS = 3
 HARD_MAX_HOPS = 10
 DEFAULT_HOP_WINDOW_SECONDS = 600
+DEFAULT_GLOBAL_MAX_WAKEUPS = 10
+HARD_GLOBAL_MAX_WAKEUPS = 50
+DEFAULT_GLOBAL_WINDOW_SECONDS = 600
+DEFAULT_MIN_COOLDOWN_SECONDS = 5
 MAX_DISPATCHED_RECORDS = 512
 ANTIGRAVITY_RUNTIME_FILE = DEV_ROOT / ".local" / "cloud-client" / ".antigravity_runtime.json"
+_SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def validate_session_id(val: Any) -> str:
+    """Validate an external session/conversation ID against option-injection & control chars."""
+    s = str(val or "").strip()
+    if not s or not _SAFE_SESSION_ID_RE.fullmatch(s):
+        return ""
+    return s
+
+
+def _sanitize_inline(val: Any, max_len: int = 120) -> str:
+    """Normalize untrusted metadata into single-line text without backticks or control chars."""
+    s = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", str(val or ""))
+    s = s.replace("`", "'")
+    s = re.sub(r" +", " ", s).strip()
+    if len(s) > max_len:
+        s = s[:max_len].rstrip()
+    return s
+
+
+def is_loopback_address(addr: str) -> bool:
+    """Return True iff `addr` is `host:port` pointing strictly to a loopback host."""
+    raw = str(addr or "").strip()
+    if not raw or any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(f"http://{raw}")
+    except Exception:
+        return False
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    host = parsed.hostname
+    if not host or port is None or not (1 <= port <= 65535):
+        return False
+    if host.casefold() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _utc_now_iso() -> str:
@@ -107,8 +165,8 @@ def save_thread_route(
     last_path: str = "",
     title: str = "",
 ) -> None:
-    clean_thread = str(thread or "").strip()
-    clean_sid = str(session_id or "").strip()
+    clean_thread = _sanitize_inline(thread, 120)
+    clean_sid = validate_session_id(session_id)
     if not clean_thread or not clean_sid:
         return
     routes = load_thread_routes(cache_dir, label)
@@ -125,12 +183,12 @@ def save_thread_route(
 def save_antigravity_runtime_from_env(runtime_path: Path = ANTIGRAVITY_RUNTIME_FILE) -> bool:
     """Persist Antigravity's documented local LS address/token when running inside an Antigravity hook.
 
-    Stored only inside gitignored `.local/cloud-client/` (same trust boundary as client secrets),
-    never logged, printed, or uploaded.
+    Stored only inside gitignored `.local/cloud-client/` with 0o600 permissions,
+    never logged, printed, or uploaded. Refuses non-loopback addresses.
     """
     addr = str(os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
     token = str(os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
-    if not addr or not token:
+    if not addr or not token or not is_loopback_address(addr):
         return False
     project_id = str(os.environ.get("ANTIGRAVITY_PROJECT_ID") or "").strip()
     existing = _load_json_dict(runtime_path)
@@ -149,6 +207,7 @@ def save_antigravity_runtime_from_env(runtime_path: Path = ANTIGRAVITY_RUNTIME_F
                 "project_id": project_id,
                 "updated_at": _utc_now_iso(),
             },
+            mode=0o600,
         )
         return True
     except Exception:
@@ -216,19 +275,23 @@ def build_wakeup_prompt(
     max_hops: int,
     prior_session_id: str = "",
 ) -> str:
+    safe_sender = _sanitize_inline(sender, 64) or "其他客户端"
+    safe_path = _sanitize_inline(remote_path, 200)
+    safe_thread = _sanitize_inline(thread, 120) or safe_path
+    safe_prior = validate_session_id(prior_session_id)
     lines = [
-        f"[云端交接自动唤醒] 收到来自 {sender or '其他客户端'} 的云端交接单：`{remote_path}` (v{version}，thread=`{thread}`，第 {next_hop}/{max_hops} 跳)。",
-        f"1. 请先调用 `cloud_read(path=\"{remote_path}\")` 读取完整交接内容，并按其中要求执行。",
+        f"[云端交接自动唤醒] 收到来自 {safe_sender} 的云端交接单：`{safe_path}` (v{version}，thread=`{safe_thread}`，第 {next_hop}/{max_hops} 跳)。",
+        f"1. 请先调用 `cloud_read(path=\"{safe_path}\")` 读取完整交接内容，并按其中要求执行。",
     ]
-    if prior_session_id:
-        lines.append(f"2. 该线程此前对应的会话 ID：`{prior_session_id}`（如需延续上下文请结合 `cloud_read` 中的云端记录）。")
+    if safe_prior:
+        lines.append(f"2. 该线程此前对应的会话 ID：`{safe_prior}`（如需延续上下文请结合 `cloud_read` 中的云端记录）。")
     if next_hop >= max_hops:
         lines.append(
             f"3. 注意防循环上限：本线程已达最大自动跳数（{next_hop}/{max_hops}）；如需回写云端，请不要再开启 `auto_run=True`。"
         )
     else:
         lines.append(
-            f"3. 如需把结果自动交回对方，调用 `cloud_push` 时请保持 `thread=\"{thread}\"` 并传入 `hop={next_hop}`（仅在确实需要对方自动续跑时设置 `auto_run=True`）。"
+            f"3. 如需把结果自动交回对方，调用 `cloud_push` 时请保持 `thread=\"{safe_thread}\"` 并传入 `hop={next_hop}`（仅在确实需要对方自动续跑时设置 `auto_run=True`）。"
         )
     lines.append("4. 所有审批规则照常生效；严禁输出任何密钥、client_secret 或 token。")
     return "\n".join(lines)
@@ -281,10 +344,30 @@ class AutoWakeupEngine:
         data = _load_json_dict(wakeup_state_path(self.cache_dir, self.cfg.label))
         dispatched = data.get("dispatched")
         thread_hops = data.get("thread_hops")
+        global_wakeups = data.get("global_wakeups")
         return {
             "dispatched": dispatched if isinstance(dispatched, dict) else {},
             "thread_hops": thread_hops if isinstance(thread_hops, dict) else {},
+            "global_wakeups": global_wakeups if isinstance(global_wakeups, list) else [],
         }
+
+    def _global_limits(self) -> tuple[int, int, int]:
+        global_max = max(
+            1,
+            min(
+                _parse_int(self.wakeup_cfg.get("global_max_wakeups"), DEFAULT_GLOBAL_MAX_WAKEUPS),
+                HARD_GLOBAL_MAX_WAKEUPS,
+            ),
+        )
+        global_window_s = max(
+            30,
+            _parse_int(self.wakeup_cfg.get("global_window_seconds"), DEFAULT_GLOBAL_WINDOW_SECONDS),
+        )
+        cooldown_s = max(
+            0,
+            _parse_int(self.wakeup_cfg.get("min_cooldown_seconds"), DEFAULT_MIN_COOLDOWN_SECONDS),
+        )
+        return global_max, global_window_s, cooldown_s
 
     def _save_wakeup_state(self, state: dict[str, Any]) -> None:
         dispatched = state.get("dispatched") or {}
@@ -357,7 +440,7 @@ class AutoWakeupEngine:
                 max_hops=effective_max_hops,
             )
 
-        thread = meta.get("thread", "").strip() or remote_path
+        thread = _sanitize_inline(meta.get("thread", ""), 120) or remote_path
         window_s = max(30, _parse_int(self.wakeup_cfg.get("hop_window_seconds"), DEFAULT_HOP_WINDOW_SECONDS))
         now = time.time() if now_ts is None else now_ts
         recent_hops = [
@@ -375,28 +458,69 @@ class AutoWakeupEngine:
                 max_hops=effective_max_hops,
             )
 
+        global_max, global_window_s, cooldown_s = self._global_limits()
+        recent_global = [
+            float(ts)
+            for ts in (state.get("global_wakeups") or [])
+            if isinstance(ts, (int, float)) and (now - float(ts)) <= global_window_s
+        ]
+        if len(recent_global) >= global_max:
+            return WakeupPlan(
+                False,
+                "global_wakeup_limit_reached",
+                remote_path=remote_path,
+                thread=thread,
+                hop=hop,
+                max_hops=effective_max_hops,
+            )
+        if cooldown_s > 0 and recent_global and (now - max(recent_global)) < cooldown_s:
+            return WakeupPlan(
+                False,
+                "wakeup_cooldown_active",
+                remote_path=remote_path,
+                thread=thread,
+                hop=hop,
+                max_hops=effective_max_hops,
+            )
+
         # 3-Level Conversation Window Routing
-        explicit_session = meta.get("target_session", "").strip() or str(
-            self.wakeup_cfg.get("fixed_session_id") or ""
-        ).strip()
+        raw_meta_target = str(meta.get("target_session") or "").strip()
+        if raw_meta_target and not validate_session_id(raw_meta_target):
+            return WakeupPlan(
+                False,
+                "invalid_target_session",
+                remote_path=remote_path,
+                thread=thread,
+                hop=hop,
+                max_hops=effective_max_hops,
+            )
+        explicit_session = validate_session_id(raw_meta_target) or validate_session_id(
+            self.wakeup_cfg.get("fixed_session_id")
+        )
         routes = load_thread_routes(self.cache_dir, self.cfg.label)
         existing_route = routes.get(thread)
+        cached_sid = (
+            validate_session_id(existing_route.get("session_id"))
+            if isinstance(existing_route, dict)
+            else ""
+        )
         if explicit_session:
             route_kind = "explicit"
             target_session_id = explicit_session
-        elif isinstance(existing_route, dict) and str(existing_route.get("session_id") or "").strip():
+        elif cached_sid:
             route_kind = "existing_thread"
-            target_session_id = str(existing_route["session_id"]).strip()
+            target_session_id = cached_sid
         else:
             route_kind = "new_thread"
             target_session_id = ""
 
         next_hop = hop + 1
         title = f"[云端交接] {thread}"
+        safe_sender = _sanitize_inline(meta.get("from", ""), 64)
         prompt = build_wakeup_prompt(
             remote_path=remote_path,
             version=version,
-            sender=meta.get("from", "").strip() or "未知来源",
+            sender=safe_sender or "未知来源",
             thread=thread,
             hop=hop,
             next_hop=next_hop,
@@ -408,7 +532,7 @@ class AutoWakeupEngine:
             remote_path=remote_path,
             version=version,
             version_id=version_id,
-            sender=meta.get("from", "").strip(),
+            sender=safe_sender,
             thread=thread,
             route_kind=route_kind,
             target_session_id=target_session_id,
@@ -436,8 +560,20 @@ class AutoWakeupEngine:
             ]
             if len(recent) >= plan.max_hops:
                 return False
+            global_max, global_window_s, cooldown_s = self._global_limits()
+            recent_global = [
+                float(ts)
+                for ts in (state.get("global_wakeups") or [])
+                if isinstance(ts, (int, float)) and (now - float(ts)) <= global_window_s
+            ]
+            if len(recent_global) >= global_max:
+                return False
+            if cooldown_s > 0 and recent_global and (now - max(recent_global)) < cooldown_s:
+                return False
             recent.append(now)
+            recent_global.append(now)
             state["thread_hops"][plan.thread] = recent
+            state["global_wakeups"] = recent_global
             state["dispatched"][dedup_key] = {
                 "path": plan.remote_path,
                 "version": plan.version,
@@ -462,6 +598,8 @@ class AutoWakeupEngine:
         addr, token, project_id = resolve_antigravity_endpoint(self._ag_runtime_path)
         if not addr or not token:
             return {"ok": False, "error": "antigravity_endpoint_unavailable"}
+        if not is_loopback_address(addr):
+            return {"ok": False, "error": "antigravity_non_loopback_address"}
         body: dict[str, Any] = {
             "title": plan.title,
             "tags": ["cloud-memory", f"thread:{plan.thread}"],
@@ -532,6 +670,8 @@ class AutoWakeupEngine:
         workdir = str(self.wakeup_cfg.get("workdir") or DEV_ROOT)
         timeout_s = max(30, _parse_int(self.wakeup_cfg.get("timeout_seconds"), 600))
         model_opt = str(self.wakeup_cfg.get("model") or "").strip()
+        if model_opt and (model_opt.startswith("-") or any(ord(c) < 32 or c.isspace() for c in model_opt)):
+            return {"ok": False, "error": "invalid_model_option"}
 
         def _run_cmd(cmd: list[str]) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
@@ -548,13 +688,16 @@ class AutoWakeupEngine:
         # Level 1/2: resume existing/explicit session first, fallback to new session if missing.
         # Safety Valve 3: never pass --dangerously-bypass-approvals-and-sandbox or --approve-for-me.
         if plan.target_session_id:
-            resume_cmd = [codex_exe, "exec", "resume", plan.target_session_id, "--json", "--skip-git-repo-check"]
+            safe_sid = validate_session_id(plan.target_session_id)
+            if not safe_sid:
+                return {"ok": False, "error": "invalid_target_session"}
+            resume_cmd = [codex_exe, "exec", "resume", "--json", "--skip-git-repo-check"]
             if model_opt:
                 resume_cmd.extend(["-m", model_opt])
-            resume_cmd.append(plan.prompt)
+            resume_cmd.extend(["--", safe_sid, plan.prompt])
             proc = _run_cmd(resume_cmd)
             if proc.returncode == 0:
-                sid = self._extract_session_id_from_jsonl(proc.stdout or "") or plan.target_session_id
+                sid = self._extract_session_id_from_jsonl(proc.stdout or "") or safe_sid
                 save_thread_route(
                     self.cache_dir,
                     self.cfg.label,
@@ -570,7 +713,7 @@ class AutoWakeupEngine:
         create_cmd = [codex_exe, "exec", "--json", "--skip-git-repo-check", "-C", workdir]
         if model_opt:
             create_cmd.extend(["-m", model_opt])
-        create_cmd.append(plan.prompt)
+        create_cmd.extend(["--", plan.prompt])
         proc = _run_cmd(create_cmd)
         sid = self._extract_session_id_from_jsonl(proc.stdout or "")
         if sid:
@@ -601,18 +744,31 @@ class AutoWakeupEngine:
             return {"ok": False, "error": "missing_command_template"}
 
         subs = {
-            "path": plan.remote_path,
-            "thread": plan.thread,
+            "path": _sanitize_inline(plan.remote_path, 200),
+            "thread": _sanitize_inline(plan.thread, 120),
             "session_id": plan.target_session_id,
             "prompt": plan.prompt,
-            "from": plan.sender,
+            "from": _sanitize_inline(plan.sender, 64),
             "version": str(plan.version),
-            "version_id": plan.version_id,
+            "version_id": _sanitize_inline(plan.version_id, 64),
             "hop": str(plan.hop),
             "next_hop": str(plan.next_hop),
-            "title": plan.title,
+            "title": _sanitize_inline(plan.title, 160),
         }
-        argv = [str(part).format(**subs) for part in template]
+        if subs["session_id"] and not validate_session_id(subs["session_id"]):
+            return {"ok": False, "error": "unsafe_command_arg:session_id"}
+        for key, val in subs.items():
+            if "\x00" in val:
+                return {"ok": False, "error": f"unsafe_command_arg:{key}"}
+            if key != "prompt" and ("\r" in val or "\n" in val or val.startswith("-")):
+                return {"ok": False, "error": f"unsafe_command_arg:{key}"}
+        argv: list[str] = []
+        for part in template:
+            token = str(part)
+            rendered = token.format(**subs)
+            if token.startswith("{") and rendered.startswith("-"):
+                return {"ok": False, "error": "unsafe_command_arg:rendered_flag"}
+            argv.append(rendered)
         workdir = str(self.wakeup_cfg.get("workdir") or DEV_ROOT)
         timeout_s = max(10, _parse_int(self.wakeup_cfg.get("timeout_seconds"), 300))
         proc = subprocess.run(
@@ -669,7 +825,12 @@ class AutoWakeupEngine:
 
         plan = self.evaluate(remote_path, rec, raw_bytes)
         if not plan.eligible:
-            if plan.skip_reason in ("hop_limit_reached", "rolling_hop_limit_reached"):
+            if plan.skip_reason in (
+                "hop_limit_reached",
+                "rolling_hop_limit_reached",
+                "global_wakeup_limit_reached",
+                "wakeup_cooldown_active",
+            ):
                 self._log(
                     "wakeup_circuit_open",
                     path=remote_path,

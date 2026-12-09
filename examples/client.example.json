@@ -11,10 +11,16 @@
     "subscribe",
     "write"
   ],
+  "allowed_upload_roots": [
+    "<REPO_ROOT>"
+  ],
   "wakeup": {
     "mode": "antigravity_api",
     "model": "flash",
     "max_hops": 3,
-    "hop_window_seconds": 600
+    "hop_window_seconds": 600,
+    "global_max_wakeups": 10,
+    "global_window_seconds": 600,
+    "min_cooldown_seconds": 5
   }
 }

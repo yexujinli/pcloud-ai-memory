@@ -59,16 +59,18 @@ Self-hosted, SSH-tunneled file transfer service & **multi-host AI shared memory 
 3. Install `deploy/cloud01/pcloud.service`, initialize the DB + keys (`python -m pcloud.init`), and bootstrap a project + per-client credentials (`python -m pcloud.projects.cli init --root /srv/pcloud/data --project-name ai-shared-memory --clients antigravity,codex,dsh`).
 
 ### 2. Local SSH Tunnel
-Set `$env:PCLOUD_SSH_TARGET = "root@YOUR_SERVER_IP"` and launch `tools/tunnel/pcloud_tunnel.ps1` (or `start_pcloud_tunnel.vbs` for silent background keepalive).
+1. **Recommended**: Create a dedicated non-root tunnel-only user on your VPS (e.g. `pcloud-tunnel` with `/usr/sbin/nologin` and `Match User pcloud-tunnel` in `/etc/ssh/sshd_config`: `AllowTcpForwarding local`, `PermitOpen 127.0.0.1:18080`, `X11Forwarding no`, `PermitTTY no`).
+2. Set `$env:PCLOUD_SSH_TARGET = "pcloud-tunnel@YOUR_SERVER_IP"` and launch `tools/tunnel/pcloud_tunnel.ps1` (or `start_pcloud_tunnel.vbs` for silent background keepalive).
 
 ### 3. Client Setup
-1. Create `.local/cloud-client/<label>.json` following `examples/client.example.json` (kept strictly gitignored).
+1. Create `.local/cloud-client/<label>.json` following `examples/client.example.json` (kept strictly gitignored; optionally customize `allowed_upload_roots` and global wakeup circuit-breaker limits).
 2. Wire your host configs from `examples/`:
    - Antigravity: `examples/antigravity-mcp_config.example.json` & `examples/antigravity-hooks.example.json`
    - Codex: `examples/codex-config.example.toml` & `examples/codex-hooks.example.json`
    - DSH: `examples/dsh-cordis.patch.example.yml`
    - Any other MCP host: set `"wakeup": {"mode": "command", "create_cmd": [...], "resume_cmd": [...]}` in its `.local/cloud-client/<label>.json`.
-3. Inspect cloud state & local caches anytime (read-only) with `tools/cloud_memory/view_cloud_memory.cmd`.
+3. Note that local file uploads enforce `allowed_upload_roots` (defaulting to repo root), block symlinks and sensitive files/dirs (`.local/`, `.ssh/`, `.env*`, `*.key`, `*.pem`, `.antigravity_runtime.json`), and fail closed on hook/approval errors.
+4. Inspect cloud state & local caches anytime (read-only) with `tools/cloud_memory/view_cloud_memory.cmd`.
 
 See [docs/architecture-and-ops.md](docs/architecture-and-ops.md) for detailed design and testing instructions.
 

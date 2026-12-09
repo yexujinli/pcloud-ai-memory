@@ -156,8 +156,7 @@ PCLOUD_PROJECT_API=0
 EOF
 chmod 0600 "$ENVFILE" || fail "cannot secure env file" 5
 
-TURNSTILE_SECRET=""
-TURNSTILE_SITEKEY=""
+TURNSTILE_PRESENT=0
 if [ "$ACCESS_MODE" = "public" ]; then
     [ -f "$SECRETS" ] || fail "missing secret supply: $SECRETS" 4
     if [ "$SECRET_MODE_STRICT" -eq 1 ]; then
@@ -167,8 +166,7 @@ if [ "$ACCESS_MODE" = "public" ]; then
     for key in PCLOUD_SECRET_TURNSTILE_SECRET PCLOUD_TURNSTILE_SITE_KEY; do
         grep -Eq "^[[:space:]]*$key=.+" "$SECRETS" || fail "secret file missing $key" 4
     done
-    TURNSTILE_SECRET=$(grep -E '^[[:space:]]*PCLOUD_SECRET_TURNSTILE_SECRET=' "$SECRETS" | head -n 1 | cut -d= -f2-)
-    TURNSTILE_SITEKEY=$(grep -E '^[[:space:]]*PCLOUD_TURNSTILE_SITE_KEY=' "$SECRETS" | head -n 1 | cut -d= -f2-)
+    TURNSTILE_PRESENT=1
 fi
 
 if [ "$NO_VENV" -eq 1 ]; then
@@ -270,8 +268,8 @@ fi
 
 "$RUNUSER_CMD" -u "$SERVICE_USER" -- env PCLOUD_ENV=production PCLOUD_ACCESS_MODE="$ACCESS_MODE" \
     PCLOUD_FILES_HOST="$FILES_HOST" PCLOUD_PUBLIC_ORIGIN="$PUBLIC_ORIGIN" PCLOUD_DATA_ROOT="$(native "$DATA")" \
-    PYTHONPATH="$(native "$INSTALL_ROOT/src")" PCLOUD_SECRET_TURNSTILE_SECRET="$TURNSTILE_SECRET" \
-    PCLOUD_TURNSTILE_SITE_KEY="$TURNSTILE_SITEKEY" PATH=/usr/bin:/bin \
+    PYTHONPATH="$(native "$INSTALL_ROOT/src")" PCLOUD_TURNSTILE_SECRET_PRESENT="$TURNSTILE_PRESENT" \
+    PCLOUD_TURNSTILE_SITE_KEY_PRESENT="$TURNSTILE_PRESENT" PATH=/usr/bin:/bin \
     "$RUNPY" "$(native "$RELEASES/$VERSION/deploy/cloud01/diagnose.py")" || fail "diagnose failed" 5
 
 if [ "$ENABLE_AUTOSTART" -eq 1 ]; then

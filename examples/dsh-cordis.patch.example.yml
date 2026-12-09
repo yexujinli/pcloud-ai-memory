@@ -15,7 +15,10 @@
     - id: cloud-memory-approval-gate
       name: 'file:///<REPO_ROOT_POSIX>/tools/cloud_memory/dsh-cloud-memory-gate.mjs?v=4'
       config:
+        serverName: 'cloud_memory'
         cacheDir: '<REPO_ROOT>\.local\cloud-cache\<PROJECT_ID>\dsh'
         label: 'dsh'
         defaultCwd: '<WORKSPACE_ROOT>'
         maxHops: 3
+        globalMaxWakeups: 10
+        minCooldownSeconds: 5

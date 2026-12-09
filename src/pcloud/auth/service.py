@@ -44,6 +44,8 @@ GLOBAL_RATE_PER_MINUTE = 10
 GLOBAL_RATE_BURST = 3
 SOURCE_RATE_PER_MINUTE = 5
 SOURCE_RATE_BURST = 2
+CHALLENGE_RATE_PER_MINUTE = 30
+CHALLENGE_RATE_BURST = 10
 TRUSTED_SOURCE = False  # no proxy chain is trusted in this stage
 
 
@@ -158,10 +160,21 @@ class TokenBucket:
 
 
 class RateLimiter:
-    def __init__(self, *, clock=_now_ms, trusted_source: bool = TRUSTED_SOURCE) -> None:
+    def __init__(
+        self,
+        *,
+        clock=_now_ms,
+        trusted_source: bool = TRUSTED_SOURCE,
+        global_per_minute: int = GLOBAL_RATE_PER_MINUTE,
+        global_burst: int = GLOBAL_RATE_BURST,
+        source_per_minute: int = SOURCE_RATE_PER_MINUTE,
+        source_burst: int = SOURCE_RATE_BURST,
+    ) -> None:
         self.clock = clock
         self.trusted_source = trusted_source
-        self._global = TokenBucket(GLOBAL_RATE_BURST, GLOBAL_RATE_PER_MINUTE, clock=clock)
+        self._source_per_minute = source_per_minute
+        self._source_burst = source_burst
+        self._global = TokenBucket(global_burst, global_per_minute, clock=clock)
         self._sources: dict[str, tuple[TokenBucket, int]] = {}
         self._lock = threading.Lock()
 
@@ -173,7 +186,10 @@ class RateLimiter:
             if not self.trusted_source:
                 return
             now = self.clock()
-            bucket, seen = self._sources.get(source, (TokenBucket(SOURCE_RATE_BURST, SOURCE_RATE_PER_MINUTE, clock=self.clock), now))
+            bucket, seen = self._sources.get(
+                source,
+                (TokenBucket(self._source_burst, self._source_per_minute, clock=self.clock), now),
+            )
             self._sources[source] = (bucket, now)
             if len(self._sources) > 64:
                 for key in [k for k, (_, ts) in self._sources.items() if now - ts > 3_600_000][:32]:
@@ -202,6 +218,14 @@ class AuthService:
         self.clock = clock
         self.hasher = hasher or BoundedHasher()
         self.rate = RateLimiter(clock=clock, trusted_source=trusted_source)
+        self.challenge_rate = RateLimiter(
+            clock=clock,
+            trusted_source=trusted_source,
+            global_per_minute=CHALLENGE_RATE_PER_MINUTE,
+            global_burst=CHALLENGE_RATE_BURST,
+            source_per_minute=CHALLENGE_RATE_PER_MINUTE,
+            source_burst=CHALLENGE_RATE_BURST,
+        )
         self._argon = PasswordHasher(
             time_cost=PASSWORD_TIME_COST, memory_cost=PASSWORD_MEMORY_KIB,
             parallelism=PASSWORD_PARALLELISM, hash_len=32, salt_len=16,
@@ -249,6 +273,7 @@ class AuthService:
 
     # -- challenge / login ---------------------------------------------
     def create_challenge(self, source: str) -> dict[str, object]:
+        self.challenge_rate.check(source)
         now = self.clock()
         self._cleanup(now)
         nonce = secrets.token_urlsafe(32)

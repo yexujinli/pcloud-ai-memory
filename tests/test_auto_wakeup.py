@@ -73,7 +73,10 @@ def test_wakeup_safety_valves_and_circuit_breaker(tmp_path):
 
 def test_wakeup_rolling_window_and_version_dedup(tmp_path):
     cache_dir = tmp_path / "cache"
-    cfg = _make_cfg("codex", wakeup={"mode": "codex_cli", "max_hops": 2, "hop_window_seconds": 600})
+    cfg = _make_cfg(
+        "codex",
+        wakeup={"mode": "codex_cli", "max_hops": 2, "hop_window_seconds": 600, "min_cooldown_seconds": 0},
+    )
     engine = AutoWakeupEngine(cfg, cache_dir)
 
     raw = apply_frontmatter("step", from_agent="antigravity", to="codex", status="pending", thread="thr-roll", auto_run=True, hop=0).encode("utf-8")
@@ -127,7 +130,10 @@ def test_antigravity_adapter_and_3_level_routing(tmp_path):
         with mock.patch.dict("os.environ", {}, clear=True):
             assert resolve_antigravity_endpoint(runtime_file) == (addr, "csrf-xyz", "prj_ide")
 
-            cfg = _make_cfg("antigravity", wakeup={"mode": "antigravity_api", "model": "flash", "max_hops": 3})
+            cfg = _make_cfg(
+                "antigravity",
+                wakeup={"mode": "antigravity_api", "model": "flash", "max_hops": 3, "min_cooldown_seconds": 0},
+            )
             engine = AutoWakeupEngine(cfg, cache_dir, antigravity_runtime_path=runtime_file)
 
             msg1 = apply_frontmatter("task 1", from_agent="dsh", to="antigravity", status="pending", thread="thr-ag", auto_run=True).encode("utf-8")
@@ -177,6 +183,7 @@ def test_codex_cli_and_generic_command_adapters(tmp_path):
             "codex_exe": str(fake_exe),
             "workdir": str(tmp_path),
             "max_hops": 3,
+            "min_cooldown_seconds": 0,
         },
     )
     engine = AutoWakeupEngine(cfg, cache_dir)
@@ -204,7 +211,7 @@ def test_codex_cli_and_generic_command_adapters(tmp_path):
         m2 = apply_frontmatter("go2", from_agent="dsh", to="codex", status="pending", thread="thr-c1", auto_run=True, hop=1).encode("utf-8")
         r2 = engine.handle_live_file("inbox/codex/c1.md", {"version": 2, "version_id": "vc2"}, m2, async_dispatch=False)
         assert r2["route_kind"] == "existing_thread"
-        assert invoked[1][1:4] == ["exec", "resume", "codex_thr_99"]
+        assert invoked[1][1:7] == ["exec", "resume", "--json", "--skip-git-repo-check", "--", "codex_thr_99"]
 
         save_thread_route(cache_dir, "codex", "thr-stale", "old_missing_id")
         m3 = apply_frontmatter("go3", from_agent="dsh", to="codex", status="pending", thread="thr-stale", auto_run=True).encode("utf-8")
@@ -221,6 +228,7 @@ def test_codex_cli_and_generic_command_adapters(tmp_path):
             "create_cmd": ["cursor-cli", "new", "--title", "{title}", "--prompt", "{prompt}"],
             "resume_cmd": ["cursor-cli", "resume", "{session_id}", "{prompt}"],
             "max_hops": 3,
+            "min_cooldown_seconds": 0,
         },
     )
     generic_engine = AutoWakeupEngine(generic_cfg, cache_dir)

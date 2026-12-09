@@ -30,14 +30,15 @@ Cross-host handoffs placed in `inbox/<client>/` support the following optional Y
 2. **Existing thread**: Looks up `thread` in `thread_routes_<label>.json` and resumes/attaches to the bound session ID.
 3. **New thread**: Creates a new dedicated session titled `[云端交接] <thread>` and records the mapping.
 
-### 3 Safety Valves
+### 3 Safety Valves & Hardening Boundaries
 1. **Explicit opt-in**: Only `auto_run: true` triggers automatic execution.
-2. **Anti-ping-pong circuit breaker**: Never triggers during startup `catch_up()`, ignores self-originated writes (`from == label`), ignores `done` or locally read items, deduplicates `(path, version_id)`, and enforces `hop < max_hops` plus a rolling 10-minute hop window limit.
-3. **Approval preservation**: Auto-wakeup never bypasses native approval gates on any host.
+2. **Anti-ping-pong circuit breaker**: Never triggers during startup `catch_up()`, ignores self-originated writes (`from == label`), ignores `done` or locally read items, deduplicates `(path, version_id)`, enforces per-thread `hop < max_hops` + 10-minute rolling window, and enforces a global sliding-window cap (`global_max_wakeups` / `global_window_seconds`) + minimum cooldown (`min_cooldown_seconds`).
+3. **Fail-closed approvals & upload boundaries**: Auto-wakeup never bypasses native approval gates on any host; Antigravity `PreToolUse` and DSH `tools/pre-execute` fail closed to confirmation prompts on errors; `cloud_push(local_paths=...)` enforces `allowed_upload_roots`, skips symlinks/sensitive files, caps uncompressed archive size, and aborts early if compressed bytes exceed 32 MiB.
+4. **Dedicated SSH tunnel account**: In production/personal setups, prefer a restricted non-root tunnel user (`pcloud-tunnel` with `PermitOpen 127.0.0.1:18080`, `AllowTcpForwarding local`, `PermitTTY no`, `/usr/sbin/nologin`) over `root`.
 
 ## 3. Running Tests
 
 ```powershell
-# Python unit & integration tests (auto-wakeup, routing, MCP, hooks)
-python -m pytest -v tests/test_auto_wakeup.py
+# Python unit & security hardening tests (set PYTHONPATH=src;. for backend + client tests)
+python -m pytest -v tests/
 ```

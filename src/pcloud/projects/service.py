@@ -225,6 +225,7 @@ class ProjectService:
                                          owner_id=ctx['project_id'], operation_key='project:' + intent_id)
         cipher = None
         storage_path = None
+        committed = False
         try:
             key_id = self.keys.active_key_id()
             binding_id = os.urandom(16)
@@ -283,9 +284,11 @@ class ProjectService:
                              (json.dumps(result, ensure_ascii=False), intent_id))
                 return result
 
-            return self.db.transaction(tx)
+            result = self.db.transaction(tx)
+            committed = True
+            return result
         except Exception:
-            if cipher is not None:
+            if not committed:
                 try:
                     self.quota.cancel(reservation['id'], reason='publish_failed')
                 except Exception:

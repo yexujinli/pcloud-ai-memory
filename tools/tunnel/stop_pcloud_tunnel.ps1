@@ -4,9 +4,14 @@ $RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $PidFile = Join-Path $RepoRoot '.local\pcloud-tunnel.pid'
 if (Test-Path -LiteralPath $PidFile) {
     $raw = (Get-Content -LiteralPath $PidFile -Raw).Trim()
+    $allowedNames = @('ssh', 'powershell', 'pwsh', 'wscript')
     foreach ($part in ($raw -split ',')) {
         if ($part -match '^\d+$') {
-            Stop-Process -Id ([int]$part) -Force
+            $procId = [int]$part
+            $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
+            if ($proc -and ($proc.ProcessName -in $allowedNames)) {
+                Stop-Process -Id $procId -Force
+            }
         }
     }
     Remove-Item -LiteralPath $PidFile -Force

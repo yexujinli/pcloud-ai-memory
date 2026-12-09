@@ -85,14 +85,19 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         record('auth', 'fail', type(exc).__name__)
 
-    # Turnstile values are supplied by the service manager (EnvironmentFile read
-    # as root) and forwarded by the deployer; diagnostics never read the
-    # root-0600 secret file as the service user.
+    # Turnstile values are supplied directly to the service manager via systemd's
+    # root-0600 EnvironmentFile; diagnostics only check boolean presence flags
+    # (never passing secret values on process command lines).
     if not cfg.turnstile_required:
         record('turnstile', 'ok', 'skipped (ssh_tunnel mode)')
     else:
-        turnstile = all(bool(os.environ.get(key)) for key in
-                        ('PCLOUD_SECRET_TURNSTILE_SECRET', 'PCLOUD_TURNSTILE_SITE_KEY'))
+        has_env = all(bool(os.environ.get(key)) for key in
+                      ('PCLOUD_SECRET_TURNSTILE_SECRET', 'PCLOUD_TURNSTILE_SITE_KEY'))
+        has_flags = (
+            os.environ.get('PCLOUD_TURNSTILE_SECRET_PRESENT') == '1'
+            and os.environ.get('PCLOUD_TURNSTILE_SITE_KEY_PRESENT') == '1'
+        )
+        turnstile = has_env or has_flags
         record('turnstile', 'ok' if turnstile else 'pending',
                'secret and site key present in service environment' if turnstile
                else 'secret/site key missing from service environment; web login verification not configured')
