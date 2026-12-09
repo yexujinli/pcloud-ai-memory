@@ -2,6 +2,19 @@
 
 Self-hosted, SSH-tunneled file transfer service & **multi-host AI shared memory / bidirectional auto-wakeup** toolkit built on Python + SQLite + MCP.
 
+> **⚠️ 免责声明与项目定位（先叠个甲）**
+>
+> 本项目是一个**个人练手与自用性质的小工具**，整体设计、编码与发布主要依托 **Google Antigravity** 等 AI 平台辅助完成，并非专业团队打磨的成熟产品，实际体验、代码规范和边界处理可能并不完善，请轻喷，仅供有相同折腾需求的朋友参考交流。
+>
+> **已知缺点与局限（使用前请知悉）：**
+> 1. **偏个人自用与 Windows 环境**：客户端隧道脚本和配置示例以 Windows 桌面端为主，macOS / Linux 需自行改写保活脚本与路径，目前没有一键安装器，部署需要基础的 SSH / 命令行经验。
+> 2. **仅字面检索，无向量语义记忆**：目前只使用本地 SQLite FTS5 做关键词检索与显式文档/交接单管理，不支持 Mem0 等主流方案的 Embedding 语义联想和自动提炼总结。
+> 3. **依赖各客户端当前版本接口**：多端自动唤醒和审批插件依赖 Antigravity / DSH / Codex 现有版本的本地接口或插件机制，客户端后续升级可能会导致部分适配失效（例如 Antigravity 目前仅支持自动新建对话，暂不支持向已有旧对话追加消息）。
+> 4. **AI 记忆区暂无独立 Web 可视化管理界面**：目前只有命令行只读查看工具，不支持网页端版本对比或在线编辑。
+> 5. **风险自担**：虽然设计了 SSH 隧道隔离、原生审批门控和防死循环熔断，但毕竟是 AI 辅助开发的个人实验项目，**请勿直接用于生产环境或存放高敏感重要数据**。
+>
+> 如果刚好戳中你“小内存 VPS + 多 AI 客户端联动”的痛点，欢迎折腾或提建议；如果达不到预期也完全正常，请按需取用。
+
 ## Highlights
 
 - **Zero public attack surface**: Server binds strictly to `127.0.0.1:18080` (`PCLOUD_ACCESS_MODE=ssh_tunnel`) and is accessed via local SSH port forwarding (`tools/tunnel/`), with Argon2id password auth + encrypted blob storage.
